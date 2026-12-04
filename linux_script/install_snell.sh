@@ -29,35 +29,36 @@ escape_sed_pattern() {
     printf '%s' "$1" | sed -e 's/[][\.*^$|/]/\\&/g'
 }
 
-# --- Colors & Styling ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-GRAY='\033[90m'
-PLAIN='\033[0m'
+# --- Colors & Styling (非终端或设置了 NO_COLOR 时自动关闭颜色) ---
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[0;33m'
+BLUE=$'\033[0;34m'
+CYAN=$'\033[0;36m'
+GRAY=$'\033[90m'
+BOLD=$'\033[1m'
+PLAIN=$'\033[0m'
+if [ ! -t 1 ] || [ -n "${NO_COLOR+x}" ] || [ "${TERM:-}" = dumb ]; then
+    RED=""; GREEN=""; YELLOW=""; BLUE=""; CYAN=""; GRAY=""; BOLD=""; PLAIN=""
+fi
 
-log_success() { echo -e "${GREEN}✅ $1${PLAIN}"; }
-log_error() { echo -e "${RED}❌ $1${PLAIN}"; }
-log_info() { echo -e "${CYAN}ℹ️  $1${PLAIN}"; }
-log_action() { echo -e "${CYAN}$1${PLAIN}"; }
-log_warn() { echo -e "${YELLOW}⚠️  $1${PLAIN}"; }
-
-# --- 菜单排版: 统一的分隔线与标题 ---
-print_line() { echo "=========================================="; }
-print_header() {
-    print_line
-    echo -e "${CYAN}$1${PLAIN}"
-    print_line
-}
-
+# --- 统一的终端排版 (参考 debian_init.sh): 状态标签 / 标题 / 键值 / 菜单项 ---
+print_status() { printf '  %s%-6s%s %s\n' "$1" "$2" "$PLAIN" "$3"; }
+log_success() { print_status "$GREEN" '[OK]' "$1"; }
+log_error()   { print_status "$RED" '[FAIL]' "$1" >&2; }
+log_info()    { print_status "$CYAN" '[INFO]' "$1"; }
+log_warn()    { print_status "$YELLOW" '[WARN]' "$1"; }
+log_action()  { printf '  %s%s%s\n' "$BOLD" "$1" "$PLAIN"; }
+print_header()  { printf '\n%s%s%s%s\n' "$BLUE" "$BOLD" "$1" "$PLAIN"; }
+print_section() { printf '\n  %s%s%s\n' "$BOLD" "$1" "$PLAIN"; }
+print_kv()      { printf '  %-18s %s\n' "$1" "$2"; }
+print_item()    { printf '  %s%3s)%s %s\n' "$CYAN" "$1" "$PLAIN" "$2"; }
 # 日志函数定义完成后再检查系统
 check_os
 
 pause() {
     echo ""
-    read -r -p "Press Enter to continue..."
+    read -r -p "  Press Enter to continue..."
 }
 
 generate_password() {
@@ -183,7 +184,7 @@ prompt_port() {
     local input
 
     while true; do
-        read -r -p "${label} [default: ${default_port}]: " input
+        read -r -p "  ${label} [default: ${default_port}]: " input
         input=${input:-$default_port}
         if ! is_valid_port "$input"; then
             echo "Invalid port number (1-65535)." >&2
@@ -218,12 +219,12 @@ verify_service() {
 
 # --- 卸载 Snell 函数 ---
 uninstall_snell() {
-    print_header "🗑️  Uninstalling Snell server..."
+    print_header "Uninstalling Snell server..."
     
     # 如果 Shadow-TLS 已安装，先卸载它
     if is_shadowtls_installed; then
         echo ""
-        read -r -p "Shadow-TLS is installed. Uninstall it as well? [Y/n] (default: Y): " uninstall_stls
+        read -r -p "  Shadow-TLS is installed. Uninstall it as well? [Y/n] (default: Y): " uninstall_stls
         uninstall_stls=${uninstall_stls:-Y}
         
         if [[ "$uninstall_stls" =~ ^[Yy]$ ]]; then
@@ -251,9 +252,7 @@ uninstall_snell() {
     
     systemctl daemon-reload
     
-    print_line
     log_success "Snell server has been completely removed."
-    print_line
 }
 
 # --- 获取当前安装的版本 ---
@@ -313,11 +312,11 @@ install_dependencies() {
     fi
     
     if [ ${#packages_to_install[@]} -gt 0 ]; then
-        echo "Installing: ${packages_to_install[*]}"
+        log_info "Installing: ${packages_to_install[*]}"
         apt-get update
         apt-get install -y "${packages_to_install[@]}"
     else
-        echo "All dependencies are already installed."
+        log_success "All dependencies are already installed."
     fi
 }
 
@@ -377,7 +376,7 @@ download_and_install_snell() {
 
 # --- 4. 交互式配置 ---
 configure_snell() {
-    print_header "⚙️  Please configure your Snell server:"
+    print_header "Please configure your Snell server:"
     
     # 显示已使用的端口
     local used_ports=$(get_used_ports)
@@ -392,7 +391,7 @@ configure_snell() {
     
     default_psk=$(generate_password)
     
-    read -r -p "Enter the password (psk) [default: ${default_psk}]: " psk
+    read -r -p "  Enter the password (psk) [default: ${default_psk}]: " psk
     psk=${psk:-${default_psk}}
     
     # DNS 选择（先于混淆选择）
@@ -403,13 +402,13 @@ configure_snell() {
     
     # 混淆方式选择
     echo ""
-    echo "🎭 Select obfuscation method:"
-    echo "  1) No obfuscation"
-    echo "  2) obfs http"
-    echo "  3) Shadow-TLS v3"
+    printf '\n  %s%s%s\n' "$BOLD" "Select obfuscation method:" "$PLAIN"
+    print_item "1" "No obfuscation"
+    print_item "2" "obfs http"
+    print_item "3" "Shadow-TLS v3"
     
     while true; do
-        read -r -p "Enter your choice [1]: " obfs_choice
+        read -r -p "  Enter your choice [1]: " obfs_choice
         obfs_choice=${obfs_choice:-1}
         case "$obfs_choice" in
             1)
@@ -434,7 +433,7 @@ configure_snell() {
                 
                 # 生成 Shadow-TLS 密码
                 default_stls_password=$(generate_password)
-                read -r -p "Enter Shadow-TLS password [default: ${default_stls_password}]: " stls_password
+                read -r -p "  Enter Shadow-TLS password [default: ${default_stls_password}]: " stls_password
                 stls_password=${stls_password:-${default_stls_password}}
                 
                 # 选择 TLS host
@@ -483,8 +482,7 @@ EOF
     fi
     
     echo ""
-    print_line
-    echo "📋 Configuration Summary:"
+    echo "Configuration Summary:"
     echo "Port: ${port}"
     echo "PSK: ${psk}"
     echo "DNS: ${dns_servers} (${dns_label})"
@@ -499,12 +497,11 @@ EOF
     else
         echo "Obfuscation: None"
     fi
-    print_line
 }
 
 # --- 5. 创建 systemd 服务 ---
 create_systemd_service() {
-    log_action "🔧 Creating systemd service for Snell..."
+    log_action "Creating systemd service for Snell..."
     cat >/etc/systemd/system/snell.service <<EOF
 [Unit]
 Description=Snell Proxy Service
@@ -541,31 +538,31 @@ EOF
 select_obfs_host() {
     local selected_host=""
     
-    echo "🎭 Select an obfs host:" >&2
-    echo "  1) Bilibili" >&2
-    echo "     d1--ov-gotcha07.bilivideo.com" >&2
-    echo "  2) Contentstack" >&2
-    echo "     images.contentstack.io" >&2
-    echo "  3) NCBI CDN" >&2
-    echo "     cdn.ncbi.nlm.nih.gov" >&2
-    echo "  4) ScienceDirect CDN (US East)" >&2
-    echo "     sdfestaticassets-us-east-1.sciencedirectassets.com" >&2
-    echo "  5) ScienceDirect CDN (EU West)" >&2
-    echo "     sdfestaticassets-eu-west-1.sciencedirectassets.com" >&2
-    echo "  6) Xiaohongshu CDN" >&2
-    echo "     sns-video-qc.xhscdn.com" >&2
-    echo "  7) Douyin/TikTok CDN" >&2
-    echo "     sf1-cdn-tos.huoshanstatic.com" >&2
-    echo "  8) Microsoft CDN" >&2
-    echo "     software-static.download.prss.microsoft.com" >&2
-    echo "  9) UCSC Genome Browser (Asia)" >&2
-    echo "     genome-asia.ucsc.edu" >&2
-    echo "  10) UCSC Genome Browser (US)" >&2
-    echo "     genome.ucsc.edu" >&2
-    echo "  11) Custom host" >&2
+    printf '\n  %s%s%s\n' "$BOLD" "Select an obfs host:" "$PLAIN" >&2
+    print_item "1" "Bilibili" >&2
+    echo -e "       ${GRAY}d1--ov-gotcha07.bilivideo.com${PLAIN}" >&2
+    print_item "2" "Contentstack" >&2
+    echo -e "       ${GRAY}images.contentstack.io${PLAIN}" >&2
+    print_item "3" "NCBI CDN" >&2
+    echo -e "       ${GRAY}cdn.ncbi.nlm.nih.gov${PLAIN}" >&2
+    print_item "4" "ScienceDirect CDN (US East)" >&2
+    echo -e "       ${GRAY}sdfestaticassets-us-east-1.sciencedirectassets.com${PLAIN}" >&2
+    print_item "5" "ScienceDirect CDN (EU West)" >&2
+    echo -e "       ${GRAY}sdfestaticassets-eu-west-1.sciencedirectassets.com${PLAIN}" >&2
+    print_item "6" "Xiaohongshu CDN" >&2
+    echo -e "       ${GRAY}sns-video-qc.xhscdn.com${PLAIN}" >&2
+    print_item "7" "Douyin/TikTok CDN" >&2
+    echo -e "       ${GRAY}sf1-cdn-tos.huoshanstatic.com${PLAIN}" >&2
+    print_item "8" "Microsoft CDN" >&2
+    echo -e "       ${GRAY}software-static.download.prss.microsoft.com${PLAIN}" >&2
+    print_item "9" "UCSC Genome Browser (Asia)" >&2
+    echo -e "       ${GRAY}genome-asia.ucsc.edu${PLAIN}" >&2
+    print_item "10" "UCSC Genome Browser (US)" >&2
+    echo -e "       ${GRAY}genome.ucsc.edu${PLAIN}" >&2
+    print_item "11" "Custom host" >&2
     
     while true; do
-        read -r -p "Enter the host option number [1]: " host_choice
+        read -r -p "  Enter the host option number [1]: " host_choice
         host_choice=${host_choice:-1}
         case "$host_choice" in
             1)
@@ -609,7 +606,7 @@ select_obfs_host() {
                 break
                 ;;
             11)
-                read -r -p "Enter custom host: " custom_host
+                read -r -p "  Enter custom host: " custom_host
                 if [[ -z "$custom_host" ]]; then
                     echo "Custom host cannot be empty. Please try again." >&2
                     continue
@@ -630,8 +627,8 @@ select_obfs_host() {
 select_shadowtls_host() {
     local default_host="gateway.icloud.com"
     
-    echo "🔐 Shadow-TLS TLS Host:" >&2
-    read -r -p "Enter TLS host [default: ${default_host}]: " input_host
+    echo "Shadow-TLS TLS Host:" >&2
+    read -r -p "  Enter TLS host [default: ${default_host}]: " input_host
     
     if [[ -z "$input_host" ]]; then
         echo "$default_host"
@@ -650,20 +647,20 @@ select_dns() {
     local ipv4_servers=""
     local ipv6_servers=""
     
-    echo "🌐 Select a DNS provider:" >&2
-    echo "  1) Google" >&2
-    echo "  2) Cloudflare" >&2
-    echo "  3) Cloudflare Malware Protection" >&2
-    echo "  4) Cloudflare Family" >&2
-    echo "  5) Quad9" >&2
-    echo "  6) Quad9 Secured" >&2
-    echo "  7) Custom DNS" >&2
+    printf '\n  %s%s%s\n' "$BOLD" "Select a DNS provider:" "$PLAIN" >&2
+    print_item "1" "Google" >&2
+    print_item "2" "Cloudflare" >&2
+    print_item "3" "Cloudflare Malware Protection" >&2
+    print_item "4" "Cloudflare Family" >&2
+    print_item "5" "Quad9" >&2
+    print_item "6" "Quad9 Secured" >&2
+    print_item "7" "Custom DNS" >&2
     if [[ "$allow_cancel" == "true" ]]; then
-        echo "  0) Cancel" >&2
+        print_item "0" "Cancel" >&2
     fi
     
     while true; do
-        read -r -p "Enter the DNS provider number [${default_choice}]: " dns_choice
+        read -r -p "  Enter the DNS provider number [${default_choice}]: " dns_choice
         dns_choice=${dns_choice:-$default_choice}
         case "$dns_choice" in
             1)
@@ -703,7 +700,7 @@ select_dns() {
                 break
                 ;;
             7)
-                read -r -p "Enter custom DNS addresses (comma separated): " custom_dns
+                read -r -p "  Enter custom DNS addresses (comma separated): " custom_dns
                 if [[ -z "$custom_dns" ]]; then
                     echo "Custom DNS cannot be empty. Please try again." >&2
                     continue
@@ -732,7 +729,7 @@ select_dns() {
     done
     
     echo "" >&2
-    read -r -p "Include IPv6 DNS servers? [Y/n] (default: Y): " include_ipv6
+    read -r -p "  Include IPv6 DNS servers? [Y/n] (default: Y): " include_ipv6
     include_ipv6=${include_ipv6:-Y}
     
     if [[ "$include_ipv6" =~ ^[Yy]$ ]]; then
@@ -872,10 +869,9 @@ modify_stls_setting() {
     local current_host=$(echo "$config" | cut -d'|' -f4)
     local service_file="/etc/systemd/system/$(get_stls_service_name $app)"
 
-    print_line
     case "$setting" in
         "port")
-            echo "🔌 Modify Shadow-TLS Port ($app)"
+            echo "Modify Shadow-TLS Port ($app)"
             echo "Current: $current_port"
             local new_port=$(generate_safe_port)
             new_port=$(prompt_port "Enter new port" "$new_port")
@@ -883,10 +879,10 @@ modify_stls_setting() {
             log_success "Port changed to $new_port"
             ;;
         "password")
-            echo "🔐 Modify Shadow-TLS Password ($app)"
+            echo "Modify Shadow-TLS Password ($app)"
             echo "Current: $current_pwd"
             local new_pwd=$(generate_password)
-            read -r -p "Enter new password [default: $new_pwd]: " input
+            read -r -p "  Enter new password [default: $new_pwd]: " input
             new_pwd=${input:-$new_pwd}
             local esc_old=$(escape_sed_pattern "$current_pwd")
             local esc_new=$(escape_sed_replacement "$new_pwd")
@@ -894,7 +890,7 @@ modify_stls_setting() {
             log_success "Password changed."
             ;;
         "host")
-            echo "🌐 Modify Shadow-TLS Host ($app)"
+            echo "Modify Shadow-TLS Host ($app)"
             echo "Current: $current_host"
             local new_host=$(select_shadowtls_host)
             local esc_old_host=$(escape_sed_pattern "$current_host")
@@ -903,7 +899,6 @@ modify_stls_setting() {
             log_success "Host changed to $new_host"
             ;;
     esac
-    print_line
     systemctl daemon-reload
     systemctl restart $(get_stls_service_name $app)
 }
@@ -970,13 +965,13 @@ get_ss_config() {
 select_ss_method() {
     local selected_method=""
     
-    echo "🔒 Select encryption method:" >&2
-    echo "  1) 2022-blake3-aes-128-gcm (recommended, 16-byte key)" >&2
-    echo "  2) 2022-blake3-aes-256-gcm (32-byte key)" >&2
-    echo "  3) 2022-blake3-chacha20-poly1305 (32-byte key)" >&2
+    printf '\n  %s%s%s\n' "$BOLD" "Select encryption method:" "$PLAIN" >&2
+    print_item "1" "2022-blake3-aes-128-gcm (recommended, 16-byte key)" >&2
+    print_item "2" "2022-blake3-aes-256-gcm (32-byte key)" >&2
+    print_item "3" "2022-blake3-chacha20-poly1305 (32-byte key)" >&2
     
     while true; do
-        read -r -p "Enter your choice [1]: " method_choice
+        read -r -p "  Enter your choice [1]: " method_choice
         method_choice=${method_choice:-1}
         case "$method_choice" in
             1)
@@ -1040,7 +1035,7 @@ prompt_ss_password() {
     local method=$1
     local input
     while true; do
-        read -r -p "Enter custom password (base64, matching ${method} key length): " input
+        read -r -p "  Enter custom password (base64, matching ${method} key length): " input
         if validate_ss_password "$method" "$input"; then
             echo "$input"
             return 0
@@ -1100,7 +1095,7 @@ download_and_install_ss() {
 
 # --- 配置 SS ---
 configure_ss() {
-    print_header "⚙️  Please configure your ShadowSocks server:"
+    print_header "Please configure your ShadowSocks server:"
     
     # 显示已使用的端口
     local used_ports=$(get_used_ports)
@@ -1122,7 +1117,7 @@ configure_ss() {
     default_ss_password=$(generate_ss_password "$ss_method")
     echo ""
     echo "Generated password for ${ss_method}: ${default_ss_password}"
-    read -r -p "Use this password? [Y/n] (default: Y): " use_default_pwd
+    read -r -p "  Use this password? [Y/n] (default: Y): " use_default_pwd
     use_default_pwd=${use_default_pwd:-Y}
     
     if [[ "$use_default_pwd" =~ ^[Yy]$ ]]; then
@@ -1133,8 +1128,8 @@ configure_ss() {
     
     # 询问是否使用 Shadow-TLS 混淆（默认开启）
     echo ""
-    echo "🔐 Shadow-TLS v3 provides additional obfuscation for ShadowSocks."
-    read -r -p "Enable Shadow-TLS? [Y/n] (default: Y): " enable_stls
+    echo "Shadow-TLS v3 provides additional obfuscation for ShadowSocks."
+    read -r -p "  Enable Shadow-TLS? [Y/n] (default: Y): " enable_stls
     enable_stls=${enable_stls:-Y}
     
     # 标记是否使用 Shadow-TLS
@@ -1144,7 +1139,7 @@ configure_ss() {
         ss_use_shadowtls=true
         
         echo ""
-        print_header "🔐 Configure Shadow-TLS for ShadowSocks:"
+        print_header "Configure Shadow-TLS for ShadowSocks:"
         
         # Shadow-TLS 端口（不与其他端口冲突）
         default_ss_stls_port=$(generate_safe_port "$ss_port")
@@ -1152,7 +1147,7 @@ configure_ss() {
         
         # Shadow-TLS 密码
         default_ss_stls_password=$(generate_password)
-        read -r -p "Enter Shadow-TLS password [default: ${default_ss_stls_password}]: " ss_stls_password
+        read -r -p "  Enter Shadow-TLS password [default: ${default_ss_stls_password}]: " ss_stls_password
         ss_stls_password=${ss_stls_password:-${default_ss_stls_password}}
         
         # 选择 TLS host
@@ -1182,8 +1177,7 @@ configure_ss() {
 EOF
     
     echo ""
-    print_line
-    echo "📋 Configuration Summary:"
+    echo "Configuration Summary:"
     echo "ShadowSocks Port: ${ss_port}"
     echo "ShadowSocks Method: ${ss_method}"
     echo "ShadowSocks Password: ${ss_password}"
@@ -1195,12 +1189,11 @@ EOF
     else
         echo "ShadowSocks Bind: ${ss_bind_addr} (public)"
     fi
-    print_line
 }
 
 # --- 创建 SS systemd 服务 ---
 create_ss_service() {
-    log_action "🔧 Creating systemd service for ShadowSocks..."
+    log_action "Creating systemd service for ShadowSocks..."
     cat >/usr/lib/systemd/system/shadowsocks-rust.service <<EOF
 [Unit]
 Description=Shadowsocks-Rust Proxy Service
@@ -1234,7 +1227,7 @@ create_ss_shadowtls_service() { create_stls_service "ss" "$@"; }
 
 # --- 卸载 SS ---
 uninstall_ss() {
-    print_header "🗑️  Uninstalling ShadowSocks server..."
+    print_header "Uninstalling ShadowSocks server..."
     
     # 先卸载 Shadow-TLS
     if is_ss_shadowtls_installed; then
@@ -1259,14 +1252,12 @@ uninstall_ss() {
     
     systemctl daemon-reload
     
-    print_line
     log_success "ShadowSocks server has been completely removed."
-    print_line
 }
 
 # --- 显示 SS Surge 节点配置 ---
 show_ss_surge_config() {
-    print_header "📱 ShadowSocks Surge Node Configuration"
+    print_header "ShadowSocks Surge Node Configuration"
     
     if ! is_ss_installed; then
         log_error "ShadowSocks is not installed!"
@@ -1288,7 +1279,6 @@ show_ss_surge_config() {
     
     echo ""
     echo "Copy the following node configuration to Surge:"
-    print_line
     
     if is_ss_shadowtls_installed; then
         local stls_config=$(get_ss_shadowtls_config)
@@ -1300,12 +1290,11 @@ show_ss_surge_config() {
         echo "node_name = ss, ${ip}, ${ss_port}, encrypt-method=${ss_method}, password=${ss_password}"
     fi
     
-    print_line
 }
 
 # --- 修改 SS 端口 ---
 change_ss_port() {
-    print_header "🔌 Modify ShadowSocks Port"
+    print_header "Modify ShadowSocks Port"
     
     if ! is_ss_installed; then
         log_error "ShadowSocks is not installed!"
@@ -1334,14 +1323,12 @@ change_ss_port() {
     systemctl restart shadowsocks-rust.service
     
     echo "Port changed from ${current_port} to ${new_port}"
-    print_line
     log_success "ShadowSocks port modification completed!"
-    print_line
 }
 
 # --- 修改 SS 密码 ---
 change_ss_password() {
-    print_header "🔐 Modify ShadowSocks Password"
+    print_header "Modify ShadowSocks Password"
     
     if ! is_ss_installed; then
         log_error "ShadowSocks is not installed!"
@@ -1358,7 +1345,7 @@ change_ss_password() {
     
     echo ""
     echo "Generated new password: ${default_new_password}"
-    read -r -p "Use this password? [Y/n] (default: Y): " use_default
+    read -r -p "  Use this password? [Y/n] (default: Y): " use_default
     use_default=${use_default:-Y}
     
     if [[ "$use_default" =~ ^[Yy]$ ]]; then
@@ -1375,14 +1362,12 @@ change_ss_password() {
     
     echo "Password changed successfully!"
     echo "New password: ${new_password}"
-    print_line
     log_success "ShadowSocks password modification completed!"
-    print_line
 }
 
 # --- 修改 SS 加密方法 ---
 change_ss_method() {
-    print_header "🔒 Modify ShadowSocks Encryption Method"
+    print_header "Modify ShadowSocks Encryption Method"
     
     if ! is_ss_installed; then
         log_error "ShadowSocks is not installed!"
@@ -1419,9 +1404,7 @@ change_ss_method() {
     echo ""
     echo "Method changed to: ${new_method}"
     echo "New password: ${new_password}"
-    print_line
     log_success "ShadowSocks encryption method modification completed!"
-    print_line
 }
 
 # --- 修改 SS Shadow-TLS 端口 / 密码 / Host (复用通用逻辑) ---
@@ -1433,12 +1416,12 @@ change_ss_shadowtls_host() { modify_stls_setting "ss" "host"; }
 manage_ss_obfuscation() {
     while true; do
         clear
-        print_header "🔐 Manage ShadowSocks Obfuscation"
+        print_header "Manage ShadowSocks Obfuscation"
         
         local stls_installed=false
         if is_ss_shadowtls_installed; then
             stls_installed=true
-            echo -e "Current status: ${GREEN}✓ Shadow-TLS Enabled${PLAIN}"
+            echo -e "Current status: ${GREEN}Shadow-TLS Enabled${PLAIN}"
         else
             echo -e "Current status: ${GRAY}None (Plain ShadowSocks)${PLAIN}"
         fi
@@ -1447,19 +1430,18 @@ manage_ss_obfuscation() {
         echo "Options:"
         
         if $stls_installed; then
-            echo "  1) 🚫 Disable Shadow-TLS"
-            echo "  2) 🔌 Modify Shadow-TLS Port"
-            echo "  3) 🔐 Modify Shadow-TLS Password"
-            echo "  4) 🌐 Modify Shadow-TLS Host"
+            print_item "1" "Disable Shadow-TLS"
+            print_item "2" "Modify Shadow-TLS Port"
+            print_item "3" "Modify Shadow-TLS Password"
+            print_item "4" "Modify Shadow-TLS Host"
         else
-            echo "  1) 🟢 Enable Shadow-TLS"
+            print_item "1" "Enable Shadow-TLS"
         fi
         
-        echo "  0) 🔙 Back"
-        echo " 00) 🚪 Exit Script"
-        print_line
+        print_item "0" "Back"
+        print_item "00" "Exit Script"
         
-        read -r -p "Enter your choice: " obfs_choice
+        read -r -p "  Enter your choice: " obfs_choice
         echo ""
         
         case "$obfs_choice" in
@@ -1484,7 +1466,7 @@ manage_ss_obfuscation() {
                     
                     stls_port=$(prompt_port "Shadow-TLS port" "$default_stls_port" "$ss_port")
                     
-                    read -r -p "Shadow-TLS password [default: ${default_stls_password}]: " stls_password
+                    read -r -p "  Shadow-TLS password [default: ${default_stls_password}]: " stls_password
                     stls_password=${stls_password:-$default_stls_password}
                     
                     echo ""
@@ -1532,9 +1514,9 @@ show_ss_menu() {
     local latest_version=$2
     
     clear
-    print_header "🚀 ShadowSocks Server Management"
-    echo "Current version: v${installed_version}"
-    echo "Latest version:  v${latest_version}"
+    print_header "ShadowSocks Server Management"
+    print_kv "Current version" "v${installed_version}"
+    print_kv "Latest version" "v${latest_version}"
     
     # 检查服务状态
     local ss_running=false
@@ -1547,59 +1529,57 @@ show_ss_menu() {
     
     # 显示 SS 服务状态
     if $ss_running; then
-        echo -e "Service status:  ${GREEN}✓ Running${PLAIN}"
+        print_kv "Service status" "${GREEN}Running${PLAIN}"
     else
-        echo -e "Service status:  ${RED}✗ Stopped${PLAIN}"
+        print_kv "Service status" "${RED}Stopped${PLAIN}"
     fi
     
     # 显示混淆状态
     if $stls_installed; then
         if $stls_running; then
-            echo -e "ShadowSocks Obfuscation:     ${GREEN}✓ Shadow-TLS v3${PLAIN}"
+            print_kv "Obfuscation" "${GREEN}Shadow-TLS v3${PLAIN}"
         else
-            echo -e "ShadowSocks Obfuscation:     ${RED}✗ Shadow-TLS (Stopped)${PLAIN}"
+            print_kv "Obfuscation" "${RED}Shadow-TLS (Stopped)${PLAIN}"
         fi
     else
-        echo -e "ShadowSocks Obfuscation:     ${GRAY}None${PLAIN}"
+        print_kv "Obfuscation" "${GRAY}None${PLAIN}"
     fi
     
     # 显示 Snell 状态（如果已安装）
     local snell_ver=$(get_installed_version)
     if [ -n "$snell_ver" ]; then
         if systemctl is-active --quiet snell.service; then
-            echo -e "← Snell:           ${GREEN}✓ Running${PLAIN}"
+            print_kv "Snell" "${GREEN}Running${PLAIN}"
         else
-            echo -e "← Snell:           ${RED}✗ Stopped${PLAIN}"
+            print_kv "Snell" "${RED}Stopped${PLAIN}"
         fi
     fi
 
-    echo ""
-    echo "Please select an option:"
-    echo "  1) 🗑️  Uninstall ShadowSocks"
-    echo "  2) 🔌 Modify Port"
-    echo "  3) 🔐 Modify Password"
-    echo "  4) 🔒 Modify Encryption Method"
-    echo "  5) 🎭 Manage Obfuscation →"
-    echo "  6) 🔄 Restart Service"
-    echo "  7) 📋 Show Current Configuration"
-    echo "  8) 📱 Show Surge Node Configuration"
+    print_section "Options"
+    print_item "1" "Uninstall ShadowSocks"
+    print_item "2" "Modify Port"
+    print_item "3" "Modify Password"
+    print_item "4" "Modify Encryption Method"
+    print_item "5" "Manage Obfuscation →"
+    print_item "6" "Restart Service"
+    print_item "7" "Show Current Configuration"
+    print_item "8" "Show Surge Node Configuration"
     
     # Snell 共存选项
     echo ""
     if [ -n "$snell_ver" ]; then
-        echo " 20) 💠 Manage Snell →"
+        print_item "20" "Manage Snell →"
     else
-        echo " 20) 💠 Install Snell"
+        print_item "20" "Install Snell"
     fi
     
-    echo "  0) 🔙 Back"
-    echo " 00) 🚪 Exit Script"
-    print_line
+    print_item "0" "Back"
+    print_item "00" "Exit Script"
 }
 
 # --- 显示 SS 当前配置 ---
 show_ss_config() {
-    print_header "📋 Current ShadowSocks Configuration"
+    print_header "Current ShadowSocks Configuration"
     
     if [ ! -f /etc/shadowsocks-rust/config.json ]; then
         log_error "Configuration file not found!"
@@ -1611,10 +1591,10 @@ show_ss_config() {
     local ss_method=$(grep -oP '"method"\s*:\s*"\K[^"]+' /etc/shadowsocks-rust/config.json)
     local ip=$(get_server_ip)
     
-    echo "IP:        ${ip}"
-    echo "Port:      $ss_port"
-    echo "Method:    $ss_method"
-    echo "Password:  $ss_password"
+    print_kv "IP" "${ip}"
+    print_kv "Port" "$ss_port"
+    print_kv "Method" "$ss_method"
+    print_kv "Password" "$ss_password"
     
     if is_ss_shadowtls_installed; then
         local config=$(get_ss_shadowtls_config)
@@ -1622,20 +1602,19 @@ show_ss_config() {
         local stls_password=$(echo "$config" | cut -d'|' -f2)
         local stls_host=$(echo "$config" | cut -d'|' -f4)
         
-        echo "Obfs:      Shadow-TLS v3"
-        echo "           ├─ Port:     $stls_port"
-        echo "           ├─ Password: $stls_password"
-        echo "           └─ Host:     $stls_host"
+        print_kv "Obfs" "Shadow-TLS v3"
+        print_kv "  Port" "$stls_port"
+        print_kv "  Password" "$stls_password"
+        print_kv "  Host" "$stls_host"
     else
-        echo "Obfs:      None"
+        print_kv "Obfs" "None"
     fi
     
-    print_line
 }
 
 # --- 8. 修改端口 ---
 change_port() {
-    print_header "🔌 Modify Snell Server Port"
+    print_header "Modify Snell Server Port"
     
     if [ ! -f /etc/snell/snell-server.conf ]; then
         log_error "Configuration file not found!"
@@ -1667,14 +1646,12 @@ change_port() {
     echo "Restarting Snell service..."
     systemctl restart snell.service
     
-    print_line
     log_success "Port modification completed!"
-    print_line
 }
 
 # --- 9. 修改密码 ---
 change_password() {
-    print_header "🔐 Modify Snell Server Password (PSK)"
+    print_header "Modify Snell Server Password (PSK)"
     
     if [ ! -f /etc/snell/snell-server.conf ]; then
         log_error "Configuration file not found!"
@@ -1686,7 +1663,7 @@ change_password() {
     
     local default_new_psk=$(generate_password)
     
-    read -r -p "Enter new password [default: ${default_new_psk}]: " new_psk
+    read -r -p "  Enter new password [default: ${default_new_psk}]: " new_psk
     new_psk=${new_psk:-${default_new_psk}}
     
     local escaped_new_psk=$(escape_sed_replacement "$new_psk")
@@ -1697,16 +1674,14 @@ change_password() {
     echo "Restarting Snell service..."
     systemctl restart snell.service
     
-    print_line
     log_success "Password modification completed!"
-    print_line
 }
 
 # --- 10. 管理混淆子菜单 ---
 manage_obfuscation() {
     while true; do
         clear
-        print_header "🎭 Manage Snell Obfuscation"
+        print_header "Manage Snell Obfuscation"
         
         if [ ! -f /etc/snell/snell-server.conf ]; then
             log_error "Configuration file not found!"
@@ -1736,21 +1711,20 @@ manage_obfuscation() {
         
         echo ""
         echo "Options:"
-        echo "  1) 🔄 Switch Obfuscation Mode"
+        print_item "1" "Switch Obfuscation Mode"
         
         if [ "$current_mode" = "shadowtls" ]; then
-            echo "  2) 🔌 Modify Shadow-TLS Port"
-            echo "  3) 🔐 Modify Shadow-TLS Password"
-            echo "  4) 🌐 Modify Shadow-TLS Host"
+            print_item "2" "Modify Shadow-TLS Port"
+            print_item "3" "Modify Shadow-TLS Password"
+            print_item "4" "Modify Shadow-TLS Host"
         elif [ "$current_mode" = "http" ]; then
-            echo "  2) 🌐 Modify obfs Host"
+            print_item "2" "Modify obfs Host"
         fi
         
-        echo "  0) 🔙 Back"
-        echo " 00) 🚪 Exit Script"
-        print_line
+        print_item "0" "Back"
+        print_item "00" "Exit Script"
         
-        read -r -p "Enter your choice: " obfs_choice
+        read -r -p "  Enter your choice: " obfs_choice
         echo ""
         
         case "$obfs_choice" in
@@ -1787,7 +1761,7 @@ manage_obfuscation() {
 
 # --- 切换混淆模式 ---
 switch_obfuscation_mode() {
-    print_header "🔄 Switch Obfuscation Mode"
+    print_header "Switch Obfuscation Mode"
     
     # 检测当前模式
     local current_obfs=$(grep -oP '^obfs\s*=\s*\K.+' /etc/snell/snell-server.conf 2>/dev/null || echo "")
@@ -1804,13 +1778,13 @@ switch_obfuscation_mode() {
     fi
     
     echo ""
-    echo "Select new mode:"
-    echo "  1) 🚫 No obfuscation"
-    echo "  2) 🌐 obfs http"
-    echo "  3) 🔐 Shadow-TLS v3"
-    echo "  0) 🔙 Cancel"
+    printf '\n  %s%s%s\n' "$BOLD" "Select new mode:" "$PLAIN"
+    print_item "1" "No obfuscation"
+    print_item "2" "obfs http"
+    print_item "3" "Shadow-TLS v3"
+    print_item "0" "Cancel"
     
-    read -r -p "Enter your choice [0-3]: " mode_choice
+    read -r -p "  Enter your choice [0-3]: " mode_choice
     
     case "$mode_choice" in
         1)
@@ -1860,7 +1834,7 @@ switch_obfuscation_mode() {
             echo ""
             stls_port=$(prompt_port "Shadow-TLS port" "$stls_port" "$snell_port")
             
-            read -r -p "Shadow-TLS password [default: ${stls_password}]: " input_pwd
+            read -r -p "  Shadow-TLS password [default: ${stls_password}]: " input_pwd
             stls_password=${input_pwd:-$stls_password}
             
             echo ""
@@ -1874,7 +1848,7 @@ switch_obfuscation_mode() {
                 systemctl restart snell.service
                 log_success "Switched to Shadow-TLS v3!"
             else
-                echo "❌ Shadow-TLS installation failed!"
+                echo "Shadow-TLS installation failed!"
             fi
             ;;
         0)
@@ -1888,7 +1862,7 @@ switch_obfuscation_mode() {
 
 # --- 修改 obfs http host ---
 change_obfs_host() {
-    print_header "🌐 Modify obfs HTTP Host"
+    print_header "Modify obfs HTTP Host"
     
     local current_host=$(grep -oP '^host\s*=\s*\K.+' /etc/snell/snell-server.conf 2>/dev/null || echo "")
     echo "Current host: ${current_host}"
@@ -1905,7 +1879,7 @@ change_obfs_host() {
 
 # --- 11. 修改 DNS ---
 change_dns() {
-    print_header "🌐 Modify Snell Server DNS Settings"
+    print_header "Modify Snell Server DNS Settings"
     
     if [ ! -f /etc/snell/snell-server.conf ]; then
         log_error "Configuration file not found!"
@@ -1932,14 +1906,12 @@ change_dns() {
     echo "Restarting Snell service..."
     systemctl restart snell.service
     
-    print_line
     log_success "DNS modification completed!"
-    print_line
 }
 
 # --- 12. 显示 Surge 节点配置 ---
 show_surge_config() {
-    print_header "📱 Surge Node Configuration"
+    print_header "Surge Node Configuration"
     
     if [ ! -f /etc/snell/snell-server.conf ]; then
         log_error "Configuration file not found!"
@@ -1963,7 +1935,6 @@ show_surge_config() {
     
     echo ""
     echo "Copy the following node configuration to Surge:"
-    print_line
     
     # 检查是否使用 Shadow-TLS
     if is_shadowtls_installed; then
@@ -1972,21 +1943,19 @@ show_surge_config() {
         local stls_password=$(echo "$stls_config" | cut -d'|' -f2)
         local stls_host=$(echo "$stls_config" | cut -d'|' -f4)
         
-        echo "📍 Snell Configuration:"
+        echo "Snell Configuration:"
         echo "node_name = snell, ${ip}, ${stls_port}, psk=${psk}, version=5, reuse=true, shadow-tls-password=${stls_password}, shadow-tls-sni=${stls_host}, shadow-tls-version=3"
         echo ""
-        print_line
         
         # 如果 Snell 也可直接访问，显示直连配置
         if [[ "$listen_line" == "[::]:"* ]]; then
             echo ""
-            echo "📍 Direct Connection (without Shadow-TLS):"
+            echo "Direct Connection (without Shadow-TLS):"
             if [[ -n "$obfs" && -n "$host" ]]; then
                 echo "node_name = snell, ${ip}, ${snell_port}, psk=${psk}, obfs=${obfs}, obfs-host=${host}, version=5, reuse=true"
             else
                 echo "node_name = snell, ${ip}, ${snell_port}, psk=${psk}, version=5, reuse=true"
             fi
-            print_line
         fi
     elif [[ -n "$obfs" && -n "$host" ]]; then
         echo "node_name = snell, ${ip}, ${snell_port}, psk=${psk}, obfs=${obfs}, obfs-host=${host}, version=5, reuse=true"
@@ -1994,12 +1963,11 @@ show_surge_config() {
         echo "node_name = snell, ${ip}, ${snell_port}, psk=${psk}, version=5, reuse=true"
     fi
     
-    print_line
 }
 
 # --- 13. 查看当前配置 ---
 show_config() {
-    print_header "📋 Current Snell Configuration"
+    print_header "Current Snell Configuration"
     
     if [ ! -f /etc/snell/snell-server.conf ]; then
         log_error "Configuration file not found!"
@@ -2015,11 +1983,11 @@ show_config() {
     local host=$(grep -oP 'host = \K.+' /etc/snell/snell-server.conf)
     local ip=$(get_server_ip)
     
-    echo "IP:        ${ip}"
-    echo "Port:      ${port}"
-    echo "PSK:       $psk"
-    echo "IPv6:      ${ipv6:-false}"
-    echo "DNS:       ${dns:-Default}"
+    print_kv "IP" "${ip}"
+    print_kv "Port" "${port}"
+    print_kv "PSK" "$psk"
+    print_kv "IPv6" "${ipv6:-false}"
+    print_kv "DNS" "${dns:-Default}"
     
     if is_shadowtls_installed; then
         local stls_config=$(get_shadowtls_config)
@@ -2027,18 +1995,17 @@ show_config() {
         local stls_password=$(echo "$stls_config" | cut -d'|' -f2)
         local stls_host=$(echo "$stls_config" | cut -d'|' -f4)
         
-        echo "Obfs:      Shadow-TLS v3"
-        echo "           ├─ Port:     $stls_port"
-        echo "           ├─ Password: $stls_password"
-        echo "           └─ Host:     $stls_host"
+        print_kv "Obfs" "Shadow-TLS v3"
+        print_kv "  Port" "$stls_port"
+        print_kv "  Password" "$stls_password"
+        print_kv "  Host" "$stls_host"
     elif [ "$obfs" == "http" ]; then
-        echo "Obfs:      http"
-        echo "           └─ Host:     $host"
+        print_kv "Obfs" "http"
+        print_kv "  Host" "$host"
     else
-        echo "Obfs:      None"
+        print_kv "Obfs" "None"
     fi
      
-    print_line
 }
 
 # --- 14. 已安装菜单 ---
@@ -2061,60 +2028,58 @@ show_installed_menu() {
     fi
     
     clear
-    print_header "🚀 Snell Server Management"
-    echo "Current version: v${installed_version}"
-    echo "Latest version:  v${latest_version}"
+    print_header "Snell Server Management"
+    print_kv "Current version" "v${installed_version}"
+    print_kv "Latest version" "v${latest_version}"
     
     if systemctl is-active --quiet snell.service; then
-        echo -e "Service status:  ${GREEN}✓ Running${PLAIN}"
+        print_kv "Service status" "${GREEN}Running${PLAIN}"
     else
-        echo -e "Service status:  ${RED}✗ Stopped${PLAIN}"
+        print_kv "Service status" "${RED}Stopped${PLAIN}"
     fi
     
     # 显示混淆状态
     if $using_shadowtls; then
         if systemctl is-active --quiet shadow-tls-snell.service; then
-            echo -e "Snell Obfuscation:     ${GREEN}✓ Shadow-TLS v3${PLAIN}"
+            print_kv "Obfuscation" "${GREEN}Shadow-TLS v3${PLAIN}"
         else
-            echo -e "Snell Obfuscation:     ${RED}✗ Shadow-TLS (Stopped)${PLAIN}"
+            print_kv "Obfuscation" "${RED}Shadow-TLS (Stopped)${PLAIN}"
         fi
     elif $using_obfs_http; then
-        echo -e "Snell Obfuscation:     ${CYAN}obfs http${PLAIN}"
+        print_kv "Obfuscation" "${CYAN}obfs http${PLAIN}"
     else
-        echo -e "Snell Obfuscation:     ${GRAY}None${PLAIN}"
+        print_kv "Obfuscation" "${GRAY}None${PLAIN}"
     fi
     
     # 显示 SS 状态（如果已安装）
     if is_ss_installed; then
         if systemctl is-active --quiet shadowsocks-rust.service; then
-            echo -e "← ShadowSocks:     ${GREEN}✓ Running${PLAIN}"
+            print_kv "ShadowSocks" "${GREEN}Running${PLAIN}"
         else
-            echo -e "← ShadowSocks:     ${RED}✗ Stopped${PLAIN}"
+            print_kv "ShadowSocks" "${RED}Stopped${PLAIN}"
         fi
     fi
 
-    echo ""
-    echo "Please select an option:"
-    echo "  1) 🗑️  Uninstall Snell"
-    echo "  2) 🔌 Modify Port"
-    echo "  3) 🔐 Modify Password"
-    echo "  4) 🌐 Modify DNS"
-    echo "  5) 🎭 Manage Obfuscation →"
-    echo "  6) 🔄 Restart Service"
-    echo "  7) 📋 Show Current Configuration"
-    echo "  8) 📱 Show Surge Node Configuration"
+    print_section "Options"
+    print_item "1" "Uninstall Snell"
+    print_item "2" "Modify Port"
+    print_item "3" "Modify Password"
+    print_item "4" "Modify DNS"
+    print_item "5" "Manage Obfuscation →"
+    print_item "6" "Restart Service"
+    print_item "7" "Show Current Configuration"
+    print_item "8" "Show Surge Node Configuration"
     
     # SS 共存选项
     echo ""
     if is_ss_installed; then
-        echo " 20) 👻 Manage ShadowSocks →"
+        print_item "20" "Manage ShadowSocks →"
     else
-        echo " 20) 👻 Install ShadowSocks + Shadow-TLS"
+        print_item "20" "Install ShadowSocks + Shadow-TLS"
     fi
     
-    echo "  0) 🔙 Back"
-    echo " 00) 🚪 Exit Script"
-    print_line
+    print_item "0" "Back"
+    print_item "00" "Exit Script"
 }
 
 # --- 16. Snell 菜单处理函数 (可复用) ---
@@ -2126,7 +2091,7 @@ handle_snell_menu() {
     while true; do
         show_installed_menu "$(get_installed_version)" "$snell_latest_version"
         
-        read -r -p "Enter your choice: " choice
+        read -r -p "  Enter your choice: " choice
         echo ""
         
         case "$choice" in
@@ -2171,7 +2136,7 @@ handle_ss_menu() {
     while true; do
         show_ss_menu "$(get_ss_installed_version)" "$ss_latest_version"
         
-        read -r -p "Enter your choice: " choice
+        read -r -p "  Enter your choice: " choice
         echo ""
         
         case "$choice" in
@@ -2221,7 +2186,7 @@ install_snell_new() {
         
         if [[ "$obfs_mode" == "shadowtls" ]]; then
             echo ""
-            echo "🔐 Installing Shadow-TLS v3..."
+            echo "Installing Shadow-TLS v3..."
             if download_and_install_shadowtls; then
                 create_shadowtls_service "$stls_port" "$stls_password" "$port" "$stls_host"
             else
@@ -2250,7 +2215,7 @@ install_ss_new() {
         
         if $ss_use_shadowtls; then
             echo ""
-            echo "🔐 Installing Shadow-TLS v3..."
+            echo "Installing Shadow-TLS v3..."
             if download_and_install_shadowtls; then
                 create_ss_shadowtls_service "$ss_stls_port" "$ss_stls_password" "$ss_port" "$ss_stls_host"
             fi
@@ -2275,14 +2240,14 @@ show_main_selection_menu() {
     local ss_installed=$(get_ss_installed_version)
     
     clear
-    print_header "🚀 Proxy Server Management"
+    print_header "Proxy Server Management"
     
     # Snell 状态
     if [ -n "$snell_installed" ]; then
         if ! version_gt "$snell_version" "$snell_installed"; then
-            echo -e "Snell:       ${GREEN}✓ v${snell_installed}${PLAIN} (latest)"
+            print_kv "Snell" "${GREEN}v${snell_installed}${PLAIN} (latest)"
         else
-            echo -e "Snell:       ${GREEN}✓ v${snell_installed}${PLAIN} → ${YELLOW}v${snell_version} update available${PLAIN}"
+            print_kv "Snell" "${GREEN}v${snell_installed}${PLAIN} → ${YELLOW}v${snell_version} update available${PLAIN}"
         fi
         
         # Snell 混淆状态
@@ -2299,18 +2264,18 @@ show_main_selection_menu() {
         else
              snell_obfs_status="${GRAY}None${PLAIN}"
         fi
-        echo -e "  └─ Obfuscation: ${snell_obfs_status}"
+        print_kv "  Obfuscation" "${snell_obfs_status}"
 
     else
-        echo -e "Snell:       ${RED}✗ Not installed${PLAIN}  Latest: ${GREEN}v${snell_version}${PLAIN}"
+        print_kv "Snell" "${RED}Not installed${PLAIN}  (latest: ${GREEN}v${snell_version}${PLAIN})"
     fi
     
     # ShadowSocks 状态
     if [ -n "$ss_installed" ]; then
         if ! version_gt "$ss_version" "$ss_installed"; then
-            echo -e "ShadowSocks: ${GREEN}✓ v${ss_installed}${PLAIN} (latest)"
+            print_kv "ShadowSocks" "${GREEN}v${ss_installed}${PLAIN} (latest)"
         else
-            echo -e "ShadowSocks: ${GREEN}✓ v${ss_installed}${PLAIN} → ${YELLOW}v${ss_version} update available${PLAIN}"
+            print_kv "ShadowSocks" "${GREEN}v${ss_installed}${PLAIN} → ${YELLOW}v${ss_version} update available${PLAIN}"
         fi
         
         # ShadowSocks 混淆状态
@@ -2324,18 +2289,16 @@ show_main_selection_menu() {
         else
              ss_obfs_status="${GRAY}None${PLAIN}"
         fi
-        echo -e "  └─ Obfuscation: ${ss_obfs_status}"
+        print_kv "  Obfuscation" "${ss_obfs_status}"
 
     else
-        echo -e "ShadowSocks: ${RED}✗ Not installed${PLAIN}  Latest: ${GREEN}v${ss_version}${PLAIN}"
+        print_kv "ShadowSocks" "${RED}Not installed${PLAIN}  (latest: ${GREEN}v${ss_version}${PLAIN})"
     fi
     
-    echo ""
-    echo "Select the service to manage:"
-    echo "  1) 💠 Snell"
-    echo "  2) 👻 ShadowSocks"
-    echo "  0) 🚪 Exit"
-    print_line
+    print_section "Select the service to manage"
+    print_item "1" "Snell"
+    print_item "2" "ShadowSocks"
+    print_item "0" "Exit"
 }
 
 # --- 获取 Shadow-TLS 最新版本 ---
@@ -2372,49 +2335,49 @@ auto_update_all() {
     local snell_arch=$4
     local updated=false
 
-    print_header "🔍 Checking for updates..."
+    print_header "Checking for updates"
 
     # 检查 Snell 更新
     local snell_current=$(get_installed_version)
     if [ "$snell_current" = "unknown" ]; then
         log_warn "Snell: installed version cannot be detected, skipping update check."
     elif [ -n "$snell_current" ] && version_gt "$snell_latest" "$snell_current"; then
-        log_action "📦 Snell: v${snell_current} → v${snell_latest}"
+        print_kv "Snell" "v${snell_current} → ${YELLOW}v${snell_latest}${PLAIN}"
         if confirm_update && download_and_install_snell "$snell_latest" "$snell_arch"; then
             systemctl restart snell.service
-            echo "   ✅ Snell updated!"
+            log_success "Snell updated to v${snell_latest}."
             updated=true
         fi
     elif [ -n "$snell_current" ]; then
-        log_action "📦 Snell: v${snell_current} (latest)"
+        print_kv "Snell" "${GREEN}v${snell_current}${PLAIN} (latest)"
     fi
 
     # 检查 ShadowSocks 更新
     local ss_current=$(get_ss_installed_version)
     if [ -n "$ss_current" ] && version_gt "$ss_latest" "$ss_current"; then
-        log_action "📦 ShadowSocks: v${ss_current} → v${ss_latest}"
+        print_kv "ShadowSocks" "v${ss_current} → ${YELLOW}v${ss_latest}${PLAIN}"
         if confirm_update && download_and_install_ss "$ss_latest"; then
             systemctl restart shadowsocks-rust.service
-            echo "   ✅ ShadowSocks updated!"
+            log_success "ShadowSocks updated to v${ss_latest}."
             updated=true
         fi
     elif [ -n "$ss_current" ]; then
-        log_action "📦 ShadowSocks: v${ss_current} (latest)"
+        print_kv "ShadowSocks" "${GREEN}v${ss_current}${PLAIN} (latest)"
     fi
 
     # 检查 Shadow-TLS 更新
     local stls_current=$(get_shadowtls_installed_version)
     if [ -n "$stls_current" ] && version_gt "$stls_latest" "$stls_current"; then
-        log_action "📦 Shadow-TLS: v${stls_current} → v${stls_latest}"
+        print_kv "Shadow-TLS" "v${stls_current} → ${YELLOW}v${stls_latest}${PLAIN}"
         if confirm_update && download_and_install_shadowtls; then
             # 重启使用 Shadow-TLS 的服务
             is_shadowtls_installed && systemctl restart shadow-tls-snell.service
             is_ss_shadowtls_installed && systemctl restart shadow-tls-ss.service
-            echo "   ✅ Shadow-TLS updated!"
+            log_success "Shadow-TLS updated to v${stls_latest}."
             updated=true
         fi
     elif [ -n "$stls_current" ]; then
-        log_action "📦 Shadow-TLS: v${stls_current} (latest)"
+        print_kv "Shadow-TLS" "${GREEN}v${stls_current}${PLAIN} (latest)"
     fi
 
     # 检查是否有任何组件已安装
@@ -2425,13 +2388,12 @@ auto_update_all() {
 
     echo ""
     if $updated; then
-        log_success "Updates completed!"
+        log_success "Updates completed."
     elif $any_installed; then
         log_success "Update check finished."
     else
-        echo "ℹ️  No components installed yet."
+        log_info "No components installed yet."
     fi
-    print_line
     echo ""
     sleep 2
 }
@@ -2492,7 +2454,7 @@ while true; do
 
     show_main_selection_menu "$snell_latest_version" "$ss_latest_version"
 
-    read -r -p "Enter your choice [0-2]: " main_choice
+    read -r -p "  Enter your choice [0-2]: " main_choice
     echo ""
 
     case "$main_choice" in
