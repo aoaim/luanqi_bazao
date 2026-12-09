@@ -287,19 +287,19 @@ probe_buffer_targets() {
     printf '\n    %-24s %8s %13s %12s %12s\n' 'Target' 'Replies' 'Median RTT' 'Probe loss' 'Jitter'
     for target in "${PROBE_TARGETS[@]}"; do
         count=$((count + 1)); file="${TEMP_DIR}/probe-${count}.log"
-        # Bound DNS lookup as well as echo replies; ping's own deadline
-        # alone does not reliably bound name resolution.
-        LC_ALL=C timeout -k 1s 8s ping -n -c 5 -i 0.2 -W 1 -w 6 -- "$target" > "$file" 2>&1 || true
+        # Bound DNS lookup as well as echo replies; omit -w so iputils-ping
+        # transmits strictly 10 packets instead of over-sending on high-RTT links.
+        LC_ALL=C timeout -k 1s 10s ping -n -c 10 -i 0.2 -W 2 -- "$target" > "$file" 2>&1 || true
         samples=$(sed -nE 's/.*time[=<]([0-9]+([.][0-9]+)?).*/\1/p' "$file" | sort -n)
         received=$(printf '%s\n' "$samples" | awk 'NF { n++ } END { print n+0 }')
         loss=$(sed -nE 's/.* ([0-9]+([.][0-9]+)?)% packet loss.*/\1/p' "$file" | tail -n1)
         jitter=$(awk -F' = ' '/^(rtt|round-trip)/ { split($2,a,"/"); split(a[4],b," "); print b[1] }' "$file")
         if [ "$received" -lt 3 ] || [ -z "$loss" ]; then
-            printf '    %-24s %8s %13s %12s %12s\n' "$target" "$received / 5" 'Unusable' "${loss:-?}%" '-'
+            printf '    %-24s %8s %13s %12s %12s\n' "$target" "$received / 10" 'Unusable' "${loss:-?}%" '-'
             continue
         fi
         median=$(printf '%s\n' "$samples" | awk 'NF { a[++n]=$1 } END { if (n%2) printf "%.2f",a[(n+1)/2]; else printf "%.2f",(a[n/2]+a[n/2+1])/2 }')
-        printf '    %-24s %8s %13s %12s %12s\n' "$target" "$received / 5" "$median ms" "$loss%" "${jitter:-?} ms"
+        printf '    %-24s %8s %13s %12s %12s\n' "$target" "$received / 10" "$median ms" "$loss%" "${jitter:-?} ms"
         # ICMP loss is only a probe result, not a TCP loss measurement.
         # Incomplete probes inform the report but not buffer sizing.
         if awk -v loss="$loss" 'BEGIN { exit !(loss <= 20) }'; then
