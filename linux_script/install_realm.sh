@@ -7,19 +7,47 @@ REALM_CONF="${REALM_CONF_DIR}/config.toml"
 SERVICE_FILE="/etc/systemd/system/realm.service"
 REALM_REPO="zhboner/realm"
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-PLAIN='\033[0m'
+# Colors & Styling (非终端或设置了 NO_COLOR 时自动关闭颜色)
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[0;33m'
+BLUE=$'\033[0;34m'
+CYAN=$'\033[0;36m'
+GRAY=$'\033[90m'
+BOLD=$'\033[1m'
+PLAIN=$'\033[0m'
+if [ ! -t 1 ] || [ -n "${NO_COLOR+x}" ] || [ "${TERM:-}" = dumb ]; then
+    RED=""; GREEN=""; YELLOW=""; BLUE=""; CYAN=""; GRAY=""; BOLD=""; PLAIN=""
+fi
 
-log_info() { echo -e "${GREEN}$1${PLAIN}"; }
-log_warn() { echo -e "${YELLOW}$1${PLAIN}"; }
-log_err()  { echo -e "${RED}$1${PLAIN}" >&2; }
+# 统一的终端排版 (参考 debian_init.sh)
+print_status()  { printf '  %s%-6s%s %s\n' "$1" "$2" "$PLAIN" "$3"; }
+log_success()   { print_status "$GREEN" '[OK]' "$1"; }
+log_info()      { print_status "$CYAN" '[INFO]' "$1"; }
+log_warn()      { print_status "$YELLOW" '[WARN]' "$1"; }
+log_err()       { print_status "$RED" '[FAIL]' "$1" >&2; }
+print_header()  { printf '\n%s%s%s%s\n' "$BLUE" "$BOLD" "$1" "$PLAIN"; }
+print_section() { printf '\n  %s%s%s\n' "$BOLD" "$1" "$PLAIN"; }
+print_kv()      { printf '  %-18s %s\n' "$1" "$2"; }
+print_item()    { printf '  %s%2s)%s %s\n' "$CYAN" "$1" "$PLAIN" "$2"; }
+
+# 从 /dev/tty 读取输入 (兼容 curl | bash 管道执行)，EOF 时返回非零
+read_input() {
+    local __dest="$1" __prompt="$2" __val
+    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+        printf '  %s%s%s ' "$CYAN" "$__prompt" "$PLAIN" > /dev/tty
+        IFS= read -r __val < /dev/tty || return 1
+    else
+        printf '  %s%s%s ' "$CYAN" "$__prompt" "$PLAIN"
+        IFS= read -r __val || return 1
+    fi
+    printf -v "$__dest" '%s' "$__val"
+}
 
 pause() {
+    local _dummy
     echo ""
-    read -r -p "Press Enter to continue..."
+    read_input _dummy "Press Enter to continue..." || true
 }
 
 # 临时目录: 下载与解压均在其中进行，退出时自动清理
@@ -29,7 +57,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 # Check Root
 check_root() {
     if [[ $EUID -ne 0 ]]; then
-        log_err "Error: This script must be run as root!"
+        log_err "This script must be run as root."
         exit 1
     fi
 }
@@ -39,11 +67,11 @@ check_os() {
     if [[ -f /etc/os-release ]]; then
         source /etc/os-release
         if [[ "$ID" != "debian" && "$ID" != "ubuntu" && "$ID_LIKE" != *"debian"* ]]; then
-            log_err "Error: This script only supports Debian and Ubuntu!"
+            log_err "This script only supports Debian and Ubuntu."
             exit 1
         fi
     else
-        log_err "Error: OS detection failed. This script only supports Debian and Ubuntu!"
+        log_err "OS detection failed. This script only supports Debian and Ubuntu."
         exit 1
     fi
 }
@@ -57,15 +85,20 @@ detect_arch() {
     esac
 }
 
-# Install Dependencies
+# Install Dependencies (systemctl 单独检查，避免作为 apt 包名安装)
 install_deps() {
+    if ! command -v systemctl >/dev/null 2>&1; then
+        log_err "systemd (systemctl) is required."
+        return 1
+    fi
+
     local missing=()
     local cmd
-    for cmd in wget tar jq systemctl; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            missing+=("$cmd")
-        fi
+    for cmd in wget tar jq; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
     done
+    command -v ss >/dev/null 2>&1 || missing+=(iproute2)
+    [[ -f /etc/ssl/certs/ca-certificates.crt ]] || missing+=(ca-certificates)
 
     if [[ ${#missing[@]} -eq 0 ]]; then
         return 0
@@ -93,7 +126,7 @@ get_latest_version() {
     fi
 
     if [[ -z "$version" ]]; then
-        log_err "Error: Failed to get latest version from GitHub."
+        log_err "Failed to get latest version from GitHub."
         return 1
     fi
     echo "$version"
@@ -105,30 +138,34 @@ get_installed_version() {
     "$REALM_BIN" --version 2>/dev/null | awk '{print $2}' | sed 's/^v//'
 }
 
-# Download and Install Realm Binary
+is_realm_installed() {
+    [[ -x "$REALM_BIN" && -f "$SERVICE_FILE" ]]
+}
+
+# Download and Install Realm Binary (静态 musl 版，兼容不同 glibc 版本)
 download_and_install_realm() {
     local version="$1"
     local arch
-    arch=$(detect_arch) || { log_err "Error: Unsupported architecture $(uname -m)."; return 1; }
+    arch=$(detect_arch) || { log_err "Unsupported architecture $(uname -m)."; return 1; }
 
     local archive="${TMP_DIR}/realm.tar.gz"
-    local url="https://github.com/${REALM_REPO}/releases/download/${version}/realm-${arch}-unknown-linux-gnu.tar.gz"
+    local url="https://github.com/${REALM_REPO}/releases/download/${version}/realm-${arch}-unknown-linux-musl.tar.gz"
 
     log_info "Downloading Realm ${version} (${arch})..."
     if ! wget -q --show-progress -O "$archive" "$url"; then
-        log_err "Error: Download failed."
+        log_err "Download failed."
         return 1
     fi
 
     log_info "Extracting Realm..."
     if ! tar -zxf "$archive" -C "$TMP_DIR" realm; then
-        log_err "Error: Failed to extract the archive."
+        log_err "Failed to extract the archive."
         return 1
     fi
 
     # install 会先删除再创建目标文件，更新正在运行的二进制也不会报 "Text file busy"
     if ! install -m 755 "${TMP_DIR}/realm" "$REALM_BIN"; then
-        log_err "Error: Failed to install binary to ${REALM_BIN}."
+        log_err "Failed to install binary to ${REALM_BIN}."
         return 1
     fi
     rm -f "$archive" "${TMP_DIR}/realm"
@@ -182,7 +219,6 @@ EOF
     systemctl daemon-reload
     systemctl enable realm >/dev/null 2>&1
 
-    # 没有任何转发规则时 realm 无事可做，等添加规则后再启动
     if [[ "$(count_rules)" -eq 0 ]]; then
         log_warn "No forwarding rules yet. The service will start after you add one."
         return 0
@@ -195,7 +231,7 @@ EOF
 verify_service() {
     sleep 1
     if systemctl is-active --quiet realm; then
-        log_info "Realm is running."
+        log_success "Realm is running."
     else
         log_err "Realm failed to start. Recent logs:"
         journalctl -u realm -n 15 --no-pager 2>/dev/null
@@ -203,16 +239,18 @@ verify_service() {
     fi
 }
 
-# Install Realm
+# Install Realm (按需自动安装，或在已有规则时手动安装)
 install_realm() {
     install_deps || return 1
 
-    local version
-    version=$(get_latest_version) || return 1
-    log_info "Latest version: ${version}"
+    local version="${LATEST_VERSION:-}"
+    if [[ -z "$version" ]]; then
+        version=$(get_latest_version) || return 1
+    fi
+    log_info "Installing Realm ${version}..."
 
     download_and_install_realm "$version" || return 1
-    log_info "Realm installed successfully to ${REALM_BIN}"
+    log_success "Realm binary installed to ${REALM_BIN}"
 
     init_config
     configure_service
@@ -223,7 +261,7 @@ update_realm() {
     local current_version
     current_version=$(get_installed_version)
     if [[ -z "$current_version" ]]; then
-        log_err "Realm is not installed. Run the install option first."
+        log_err "Realm is not installed."
         return 1
     fi
 
@@ -231,76 +269,134 @@ update_realm() {
 
     local latest_version
     latest_version=$(get_latest_version) || return 1
+    LATEST_VERSION="$latest_version"
 
-    log_info "Current version: v${current_version}"
-    log_info "Latest version: ${latest_version}"
+    print_kv "Current version" "v${current_version}"
+    print_kv "Latest version" "${latest_version}"
 
     if version_gt "${latest_version#v}" "$current_version"; then
-        log_warn "New version available. Updating..."
+        log_info "New version available. Updating..."
         download_and_install_realm "$latest_version" || return 1
-        log_info "Realm updated successfully."
+        log_success "Realm updated to ${latest_version}."
         if systemctl is-active --quiet realm; then
             restart_service
         fi
     else
-        log_info "Realm is already up to date."
+        log_success "Realm is already up to date."
     fi
 }
 
-# Install or Update Realm
+# Install or Update Realm (无规则时不空装，引导直接添加规则)
 install_or_update_realm() {
-    if [[ -x "$REALM_BIN" ]]; then
+    if is_realm_installed; then
         update_realm
-    else
+    elif [[ "$(count_rules)" -gt 0 ]]; then
         install_realm
+    else
+        log_info "No forwarding rules yet; Realm installs automatically when you add a rule."
+        local ans
+        if read_input ans "Add a forwarding rule now? [Y/n]:" && [[ "${ans:-Y}" =~ ^[Yy]$ ]]; then
+            add_rule
+        fi
     fi
 }
 
-# Uninstall Realm
+# Uninstall Realm ($1 = "auto" 时跳过询问并直接清理空配置)
 uninstall_realm() {
+    local mode="${1:-manual}"
     if [[ ! -x "$REALM_BIN" && ! -f "$SERVICE_FILE" ]]; then
         log_warn "Realm is not installed."
         return 0
     fi
 
-    log_warn "Uninstalling Realm..."
+    log_info "Uninstalling Realm..."
     systemctl disable --now realm 2>/dev/null
     rm -f "$SERVICE_FILE" "$REALM_BIN"
     systemctl daemon-reload
 
-    local remove_conf
-    read -r -p "Do you want to remove configuration files? [y/N] " remove_conf
-    if [[ "$remove_conf" =~ ^[Yy]$ ]]; then
+    if [[ "$mode" == "auto" ]]; then
         rm -rf "$REALM_CONF_DIR"
-        log_info "Configuration removed."
+        log_success "Realm and empty configuration removed."
+        return 0
     fi
 
-    log_info "Realm uninstalled."
+    local remove_conf
+    if read_input remove_conf "Remove configuration files (${REALM_CONF_DIR})? [y/N]:" && [[ "$remove_conf" =~ ^[Yy]$ ]]; then
+        rm -rf "$REALM_CONF_DIR"
+        log_success "Configuration removed."
+    fi
+
+    log_success "Realm uninstalled."
 }
 
 # Service Management Wrappers
 start_service() {
+    if ! is_realm_installed; then
+        log_warn "Realm is not installed. Add a forwarding rule to install and start it."
+        return 1
+    fi
     if [[ "$(count_rules)" -eq 0 ]]; then
         log_warn "No forwarding rules configured. Add a rule first."
         return 1
     fi
     systemctl start realm && verify_service
 }
-stop_service() { systemctl stop realm; log_info "Realm stopped."; }
+
+stop_service() {
+    if ! is_realm_installed; then
+        log_warn "Realm is not installed."
+        return 1
+    fi
+    systemctl stop realm && log_success "Realm stopped."
+}
+
 restart_service() {
+    if ! is_realm_installed; then
+        log_warn "Realm is not installed."
+        return 1
+    fi
     if [[ "$(count_rules)" -eq 0 ]]; then
-        # 规则被全部删除时停止服务，避免空配置反复重启
         systemctl stop realm 2>/dev/null
         log_warn "No forwarding rules left; service stopped."
         return 0
     fi
     systemctl restart realm && verify_service
 }
-show_status() { systemctl status realm --no-pager; }
 
-# --- Rule helpers ---
+show_status() {
+    if ! is_realm_installed; then
+        log_warn "Realm is not installed."
+        return 1
+    fi
+    systemctl status realm --no-pager
+}
+
+# --- Rule & Network Helpers ---
 is_valid_port() {
-    [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+    [[ "$1" =~ ^[1-9][0-9]*$ ]] && (( $1 >= 1 && $1 <= 65535 ))
+}
+
+is_ipv4() {
+    [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+}
+
+is_ipv6() {
+    [[ "$1" =~ ^[0-9a-fA-F:]+$ && "$1" == *:* ]]
+}
+
+is_ip_addr() {
+    is_ipv4 "$1" || is_ipv6 "$1"
+}
+
+# IPv6 未禁用时监听 [::] (双栈同时接 IPv4 + IPv6)，否则回退 0.0.0.0
+get_listen_bind() {
+    local ipv6_disabled
+    ipv6_disabled=$(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null || echo 1)
+    if [[ "$ipv6_disabled" == "0" ]]; then
+        echo "[::]"
+    else
+        echo "0.0.0.0"
+    fi
 }
 
 # 本地端口是否已被配置文件或系统其他进程占用
@@ -315,6 +411,7 @@ local_port_taken() {
     return 1
 }
 
+# 校验并规范化远端地址 (裸 IPv6 自动补全 [...])，结果写入 NORM_REMOTE_ADDR
 validate_rule() {
     local local_port=$1 remote_addr=$2 remote_port=$3
 
@@ -324,9 +421,20 @@ validate_rule() {
     if ! is_valid_port "$remote_port"; then
         log_err "Invalid remote port: ${remote_port}"; return 1
     fi
-    if [[ ! "$remote_addr" =~ ^[][A-Za-z0-9._:-]+$ ]]; then
+
+    local stripped="${remote_addr#[}"
+    stripped="${stripped%]}"
+    if [[ "$stripped" == *:* ]]; then
+        if ! is_ipv6 "$stripped"; then
+            log_err "Invalid IPv6 remote address: ${remote_addr}"; return 1
+        fi
+        NORM_REMOTE_ADDR="[${stripped}]"
+    elif [[ "$remote_addr" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+        NORM_REMOTE_ADDR="$remote_addr"
+    else
         log_err "Invalid remote address: ${remote_addr}"; return 1
     fi
+
     if local_port_taken "$local_port"; then
         log_err "Local port ${local_port} is already in use."; return 1
     fi
@@ -334,16 +442,18 @@ validate_rule() {
 
 # Configuration Management
 add_rule() {
+    print_header "Add Forwarding Rules"
     init_config
 
-    log_info "Adding forwarding rules..."
-    echo -e "Format: ${YELLOW}LocalPort:RemoteIP:RemotePort${PLAIN} (e.g., 5000:1.2.3.4:443)"
-    echo -e "Or enter only a local port to input the rest step by step."
-    echo -e "Press Enter on an empty line to finish."
+    log_info "Format: LocalPort:RemoteIP:RemotePort (e.g. 5000:1.2.3.4:443)"
+    log_info "Or enter only a local port to input the rest step by step. Empty line to finish."
+    echo ""
 
-    local added=false input local_port remote_addr remote_port
+    local listen_bind added=false input local_port remote_addr remote_port
+    listen_bind=$(get_listen_bind)
+
     while true; do
-        read -r -p "Enter Rule or Local Port: " input
+        read_input input "Rule or Local Port:" || break
         [[ -z "$input" ]] && break
 
         if [[ "$input" =~ ^([0-9]+):(.+):([0-9]+)$ ]]; then
@@ -352,8 +462,8 @@ add_rule() {
             remote_port="${BASH_REMATCH[3]}"
         elif [[ "$input" =~ ^[0-9]+$ ]]; then
             local_port="$input"
-            read -r -p "Enter Remote IP/Domain (e.g., 1.2.3.4 or example.com): " remote_addr
-            read -r -p "Enter Remote Port (e.g., 443): " remote_port
+            read_input remote_addr "Remote IP/Domain (e.g. 1.2.3.4 or example.com):" || break
+            read_input remote_port "Remote Port (e.g. 443):" || break
         else
             log_err "Invalid input."
             continue
@@ -364,35 +474,49 @@ add_rule() {
         cat >> "$REALM_CONF" <<EOF
 
 [[endpoints]]
-listen = "0.0.0.0:${local_port}"
-remote = "${remote_addr}:${remote_port}"
+listen = "${listen_bind}:${local_port}"
+remote = "${NORM_REMOTE_ADDR}:${remote_port}"
 EOF
-        log_info "Rule added: 0.0.0.0:${local_port} -> ${remote_addr}:${remote_port}"
+        log_success "Rule added: ${listen_bind}:${local_port} -> ${NORM_REMOTE_ADDR}:${remote_port}"
         added=true
     done
 
-    # 所有规则录入完成后只重启一次
-    if $added && [[ -f "$SERVICE_FILE" ]]; then
+    if ! $added; then
+        # 如果原本没有规则且本次未成功添加，顺手清理刚生成的空配置
+        if ! is_realm_installed && [[ "$(count_rules)" -eq 0 ]]; then
+            rm -rf "$REALM_CONF_DIR"
+        fi
+        return 0
+    fi
+
+    # 智能按需安装: 只要有规则且尚未安装，自动安装并启动；已安装则重启生效
+    if ! is_realm_installed; then
+        echo ""
+        log_info "Realm is not installed yet. Installing automatically..."
+        install_realm
+    else
         restart_service
     fi
 }
 
 show_config() {
+    print_header "Raw Configuration (${REALM_CONF})"
     if [[ ! -f "$REALM_CONF" ]]; then
-        log_err "Config file not found!"
+        log_warn "Config file not found."
         return 1
     fi
-    log_info "Current Configuration File Content:"
-    log_warn "------------------------------------------------"
-    cat "$REALM_CONF"
-    log_warn "------------------------------------------------"
+    echo ""
+    sed 's/^/  /' "$REALM_CONF"
 }
 
 # 按 IP 查询国家 (带缓存与超时)；域名与查询失败分别显示 Domain / Unknown
 declare -A COUNTRY_CACHE
 lookup_country() {
     local ip=$1
-    [[ "$ip" =~ ^[0-9a-fA-F:.]+$ ]] || { LOOKUP_RESULT="Domain"; return; }
+    if ! is_ip_addr "$ip"; then
+        LOOKUP_RESULT="Domain"
+        return
+    fi
 
     if [[ -z "${COUNTRY_CACHE[$ip]}" ]]; then
         local country
@@ -402,15 +526,25 @@ lookup_country() {
     LOOKUP_RESULT="${COUNTRY_CACHE[$ip]}"
 }
 
+# 多源回退获取本机公网 IPv4 / IPv6 并校验格式
 fetch_ip_info() {
-    local ip
-    ip=$(wget -qO- -t1 -T2 "$1" 2>/dev/null | tr -d '[:space:]')
-
-    if [[ -n "$ip" ]]; then
-        lookup_country "$ip"; echo "$ip|$LOOKUP_RESULT"
+    local family=$1 ip="" url
+    local urls=()
+    if [[ "$family" == "4" ]]; then
+        urls=("https://ip.sb" "https://api.ipify.org" "https://ipv4.icanhazip.com")
     else
-        echo "Not Assigned|-"
+        urls=("https://ip.sb" "https://ipv6.icanhazip.com" "https://ifconfig.co/ip")
     fi
+
+    for url in "${urls[@]}"; do
+        ip=$(wget -qO- -t1 -T2 "-${family}" "$url" 2>/dev/null | tr -d '[:space:]')
+        if [[ "$family" == "4" ]] && is_ipv4 "$ip"; then
+            lookup_country "$ip"; echo "${ip}|${LOOKUP_RESULT}"; return 0
+        elif [[ "$family" == "6" ]] && is_ipv6 "$ip"; then
+            lookup_country "$ip"; echo "${ip}|${LOOKUP_RESULT}"; return 0
+        fi
+    done
+    echo "Not assigned|-"
 }
 
 # 输出每条规则: "<listen> <remote>"
@@ -425,29 +559,30 @@ parse_rules() {
 }
 
 list_rules() {
-    log_info "Current Forwarding Rules:"
+    print_header "Forwarding Rules"
     if [[ ! -f "$REALM_CONF" ]]; then
-        log_err "Config file not found!"
-        return 1
+        log_info "No rules configured."
+        return 0
     fi
 
     local i=1 listening remote_val remote_addr country
     while read -r listening remote_val; do
         [[ -z "$remote_val" ]] && continue
         listening="${listening#0.0.0.0:}"
+        listening="${listening#\[::\]:}"
         remote_addr="${remote_val%:*}"
         lookup_country "${remote_addr//[][]/}"; country=$LOOKUP_RESULT
-        echo -e "${GREEN}${i}.${PLAIN} ${listening} -> ${remote_val} ${YELLOW}[${country}]${PLAIN}"
+        printf '  %s%2d)%s %-8s -> %-28s %s[%s]%s\n' "$CYAN" "$i" "$PLAIN" "$listening" "$remote_val" "$YELLOW" "$country" "$PLAIN"
         ((i++))
     done < <(parse_rules)
 
     if [[ $i -eq 1 ]]; then
-        echo "(no rules)"
+        log_info "No rules configured."
     fi
 }
 
 delete_rule() {
-    list_rules || return 1
+    list_rules
 
     local total_rules
     total_rules=$(count_rules)
@@ -455,7 +590,7 @@ delete_rule() {
 
     echo ""
     local rule_num
-    read -r -p "Enter the number of the rule to delete (0 to cancel): " rule_num
+    read_input rule_num "Rule number to delete (0 to cancel):" || return 0
 
     if [[ ! "$rule_num" =~ ^[0-9]+$ ]]; then
         log_err "Invalid input."
@@ -472,7 +607,6 @@ delete_rule() {
         return 1
     fi
 
-    # 修改前先备份
     cp -f "$REALM_CONF" "${REALM_CONF}.bak"
 
     # 只删除选中的 [[endpoints]] 及其子表，遇到其他顶层表（如 [log]）即停止跳过
@@ -489,83 +623,110 @@ delete_rule() {
         { if (!inside) print }
     ' "$REALM_CONF" > "$tmp_conf" && cat "$tmp_conf" > "$REALM_CONF"
 
-    log_info "Rule ${rule_num} deleted (backup: ${REALM_CONF}.bak)."
-    restart_service
+    log_success "Rule ${rule_num} deleted (backup: ${REALM_CONF}.bak)."
+
+    if [[ "$(count_rules)" -eq 0 ]]; then
+        if is_realm_installed; then
+            systemctl stop realm 2>/dev/null
+            log_warn "No forwarding rules left."
+            local ans
+            if read_input ans "Uninstall Realm now? [Y/n]:" && [[ "${ans:-Y}" =~ ^[Yy]$ ]]; then
+                uninstall_realm auto
+            else
+                log_info "Realm stopped and kept installed."
+            fi
+        fi
+    elif is_realm_installed; then
+        restart_service
+    fi
 }
 
 # Main Menu
 show_menu() {
     clear
-    local current_version latest_version status
+    local current_version latest_version status version_line rules_count
     current_version=$(get_installed_version)
-    if [[ -n "$current_version" ]]; then
-        current_version="v${current_version}"
-    else
-        current_version="${RED}Not Installed${PLAIN}"
-    fi
-
     latest_version="${LATEST_VERSION:-Unknown}"
+    rules_count=$(count_rules)
 
-    if systemctl is-active --quiet realm; then
-        status="${GREEN}Running${PLAIN}"
+    if is_realm_installed; then
+        if systemctl is-active --quiet realm; then
+            status="${GREEN}Running${PLAIN}"
+        else
+            status="${RED}Stopped${PLAIN}"
+        fi
+        if [[ -n "$current_version" && "$latest_version" != "Unknown" ]] && version_gt "${latest_version#v}" "$current_version"; then
+            version_line="${GREEN}v${current_version}${PLAIN} -> ${YELLOW}${latest_version} update available${PLAIN}"
+        else
+            version_line="${GREEN}v${current_version:-unknown}${PLAIN} (latest: ${latest_version})"
+        fi
     else
-        status="${RED}Stopped${PLAIN}"
+        status="${GRAY}Not installed${PLAIN}"
+        version_line="${GRAY}Not installed${PLAIN} (latest: ${GREEN}${latest_version}${PLAIN})"
     fi
 
-    echo -e ""
-    echo -e "${GREEN} ,ggggggggggg,                                                  ${PLAIN}"
-    echo -e "${GREEN}dP\"\"\"88\"\"\"\"\"\"Y8,                       ,dPYb,                   ${PLAIN}"
-    echo -e "${GREEN}Yb,  88      \`8b                       IP'\`Yb                   ${PLAIN}"
-    echo -e "${GREEN} \`\"  88      ,8P                       I8  8I                   ${PLAIN}"
-    echo -e "${GREEN}     88aaaad8P\"                        I8  8'                   ${PLAIN}"
-    echo -e "${GREEN}     88\"\"\"\"Yb,     ,ggg,     ,gggg,gg  I8 dP   ,ggg,,ggg,,ggg,  ${PLAIN}"
-    echo -e "${GREEN}     88     \"8b   i8\" \"8i   dP\"  \"Y8I  I8dP   ,8\" \"8P\" \"8P\" \"8, ${PLAIN}"
-    echo -e "${GREEN}     88      \`8i  I8, ,8I  i8'    ,8I  I8P    I8   8I   8I   8I ${PLAIN}"
-    echo -e "${GREEN}     88       Yb, \`YbadP' ,d8,   ,d8b,,d8b,_ ,dP   8I   8I   Yb,${PLAIN}"
-    echo -e "${GREEN}     88        Y8888P\"Y888P\"Y8888P\"\`Y88P'\"Y888P'   8I   8I   \`Y8${PLAIN}"
-    echo -e "                                                                "
-    echo -e "${GREEN}Realm Manager Script${PLAIN}"
-    echo -e "--------------------------------"
-    echo -e "Realm Status: $status"
-    echo -e "Version: $current_version (Latest: ${GREEN}$latest_version${PLAIN})"
-    echo -e "Rules: ${GREEN}$(count_rules)${PLAIN}"
-    echo -e "IPv4: ${GREEN}${LOCAL_IPV4}${PLAIN} [${YELLOW}${LOCAL_IPV4_COUNTRY}${PLAIN}]"
-    echo -e "IPv6: ${GREEN}${LOCAL_IPV6}${PLAIN} [${YELLOW}${LOCAL_IPV6_COUNTRY}${PLAIN}]"
-    echo -e "--------------------------------"
-    echo -e "${GREEN}1.${PLAIN} Install/Update Realm"
-    echo -e "${GREEN}2.${PLAIN} Uninstall Realm"
-    echo -e "${GREEN}3.${PLAIN} Start/Restart Service"
-    echo -e "${GREEN}4.${PLAIN} Stop Service"
-    echo -e "${GREEN}5.${PLAIN} Add Forwarding Rule"
-    echo -e "${GREEN}6.${PLAIN} Delete Forwarding Rule"
-    echo -e "${GREEN}7.${PLAIN} Show Forwarding Rules"
-    echo -e "${GREEN}8.${PLAIN} Show Raw Config File"
-    echo -e "--------------------------------"
-    echo -e "${GREEN}0.${PLAIN} Exit"
-    echo -e ""
+    print_header "Realm Manager"
+    print_kv "Status" "$status"
+    print_kv "Version" "$version_line"
+    print_kv "Rules" "${GREEN}${rules_count}${PLAIN}"
+    if [[ "$LOCAL_IPV4_COUNTRY" != "-" ]]; then
+        print_kv "IPv4" "${GREEN}${LOCAL_IPV4}${PLAIN} [${YELLOW}${LOCAL_IPV4_COUNTRY}${PLAIN}]"
+    else
+        print_kv "IPv4" "${GRAY}${LOCAL_IPV4}${PLAIN}"
+    fi
+    if [[ "$LOCAL_IPV6_COUNTRY" != "-" ]]; then
+        print_kv "IPv6" "${GREEN}${LOCAL_IPV6}${PLAIN} [${YELLOW}${LOCAL_IPV6_COUNTRY}${PLAIN}]"
+    else
+        print_kv "IPv6" "${GRAY}${LOCAL_IPV6}${PLAIN}"
+    fi
+
+    print_section "Rules"
+    print_item "1" "Add Forwarding Rule (auto-installs Realm if needed)"
+    print_item "2" "Delete Forwarding Rule"
+    print_item "3" "Show Forwarding Rules"
+    print_item "4" "Show Raw Config File"
+
+    print_section "Service"
+    print_item "5" "Start / Restart Service"
+    print_item "6" "Stop Service"
+    if is_realm_installed; then
+        print_item "7" "Update Realm"
+        print_item "8" "Uninstall Realm"
+    else
+        print_item "7" "Install Realm"
+    fi
+    print_item "0" "Exit"
+    echo ""
 }
 
 main_menu() {
     local choice
     while true; do
         show_menu
-        read -r -p "Please enter your choice [0-8]: " choice
+        read_input choice "Select [0-8]:" || exit 0
+        echo ""
 
         case "$choice" in
-            1) install_or_update_realm ;;
-            2) uninstall_realm ;;
-            3)
-                if systemctl is-active --quiet realm; then
+            1) add_rule ;;
+            2) delete_rule ;;
+            3) list_rules ;;
+            4) show_config ;;
+            5)
+                if is_realm_installed && systemctl is-active --quiet realm; then
                     restart_service
                 else
                     start_service
                 fi
                 ;;
-            4) stop_service ;;
-            5) add_rule ;;
-            6) delete_rule ;;
-            7) list_rules ;;
-            8) show_config ;;
+            6) stop_service ;;
+            7) install_or_update_realm ;;
+            8)
+                if is_realm_installed; then
+                    uninstall_realm
+                else
+                    log_err "Invalid choice."
+                fi
+                ;;
             0) exit 0 ;;
             *) log_err "Invalid choice." ;;
         esac
@@ -579,26 +740,25 @@ check_root
 
 if [[ $# -gt 0 ]]; then
     case "$1" in
-        install) install_or_update_realm ;;
-        update) update_realm ;;
-        uninstall) uninstall_realm ;;
-        start) start_service ;;
-        stop) stop_service ;;
-        restart) restart_service ;;
-        status) show_status ;;
-        add_rule) add_rule ;;
-        delete_rule) delete_rule ;;
-        list_rules) list_rules ;;
+        install)     install_or_update_realm ;;
+        update)      update_realm ;;
+        uninstall)   uninstall_realm ;;
+        start)       start_service ;;
+        stop)        stop_service ;;
+        restart)     restart_service ;;
+        status)      show_status ;;
+        add_rule)    install_deps && add_rule ;;
+        delete_rule) install_deps && delete_rule ;;
+        list_rules)  install_deps && list_rules ;;
         *) echo "Usage: $0 [install|update|uninstall|start|stop|restart|status|add_rule|delete_rule|list_rules]"; exit 1 ;;
     esac
 else
-    install_deps
-    echo "Fetching version and network info..."
+    install_deps || exit 1
+    log_info "Fetching version and network info..."
     LATEST_VERSION=$(get_latest_version 2>/dev/null)
 
-    # Fetch IP/Location info
-    IFS='|' read -r LOCAL_IPV4 LOCAL_IPV4_COUNTRY <<< "$(fetch_ip_info ipv4.icanhazip.com)"
-    IFS='|' read -r LOCAL_IPV6 LOCAL_IPV6_COUNTRY <<< "$(fetch_ip_info ipv6.icanhazip.com)"
+    IFS='|' read -r LOCAL_IPV4 LOCAL_IPV4_COUNTRY <<< "$(fetch_ip_info 4)"
+    IFS='|' read -r LOCAL_IPV6 LOCAL_IPV6_COUNTRY <<< "$(fetch_ip_info 6)"
 
     main_menu
 fi
